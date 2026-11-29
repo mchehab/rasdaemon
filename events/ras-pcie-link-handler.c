@@ -161,7 +161,7 @@ static void pcie_link_timestamp(struct ras_events *ras,
 				char *buf, size_t size)
 {
 	time_t now;
-	struct tm *tm;
+	struct tm tm;
 
 	if (ras->use_uptime)
 		now = record->ts / user_hz + ras->uptime_diff;
@@ -169,9 +169,8 @@ static void pcie_link_timestamp(struct ras_events *ras,
 		now = time(NULL);
 
 	buf[0] = '\0';
-	tm = localtime(&now);
-	if (tm)
-		strftime(buf, size, "%Y-%m-%d %H:%M:%S %z", tm);
+	if (localtime_r(&now, &tm))
+		strftime(buf, size, "%Y-%m-%d %H:%M:%S %z", &tm);
 }
 
 /*
