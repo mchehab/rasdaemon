@@ -109,6 +109,30 @@ Keep default tests hermetic. Use integration or VM tests when the behavior
 depends on real kernel interfaces, hardware, or databases, and explain what a
 unit test cannot establish.
 
+### End-to-end feature coverage
+
+When a change adds a feature that depends on a Linux kernel RAS interface,
+trace event, or hardware/firmware event source, add or update functional tests
+in `https://github.com/mchehab/rasdaemon-ci` when the behavior can be exercised
+there. The goal is to verify end to end that the Linux kernel produces or
+reports the event and rasdaemon detects and handles it. Cover the externally
+observable result, such as the expected trace event, daemon output, database
+record, or `ras-mc-ctl` report, as appropriate to the feature.
+
+Where applicable, evaluate EDK2/QEMU error-injection support so a VM can
+exercise the firmware-to-kernel-to-rasdaemon path. Add such coverage only when
+the selected QEMU machine, firmware, and guest kernel support the interface;
+report unsupported capabilities as skips rather than claiming coverage. For
+features where malformed or unusual firmware data is a meaningful risk, add
+fuzz or bad-BIOS simulation to the weekly CI, keeping it isolated to disposable
+guests and synthetic inputs.
+
+Keep unit tests for focused logic and failure cases. Functional tests
+complement them; they do not replace hermetic tests or justify claiming
+physical-hardware coverage when only a synthetic guest path was exercised.
+Document prerequisites, the event producer, expected kernel and rasdaemon
+evidence, skip conditions, and limitations in the CI test documentation.
+
 Before submission:
 
 1. Build the affected configuration and run the hermetic suite:
