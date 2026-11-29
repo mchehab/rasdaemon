@@ -185,6 +185,9 @@ static int pcie_link_get_str(struct trace_seq *s, struct tep_event *event,
 	size_t len;
 	int field_len;
 
+	if (!size)
+		return -1;
+
 	raw = tep_get_field_raw(s, event, name, record, &field_len, 1);
 	if (!raw || field_len < 0)
 		return -1;
