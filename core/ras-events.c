@@ -400,7 +400,11 @@ static int __toggle_ras_mc_event(struct ras_events *ras,
 
 	rc = write(fd, fname, strlen(fname));
 	if (rc < 0) {
-		log(ALL, LOG_WARNING, "Can't write to set_event\n");
+		/* syslog() may change errno before log(ALL, ...) prints it */
+		int err = errno;
+
+		log(ALL, LOG_WARNING, "Can't write %s:%s to set_event: %s\n",
+		    group, event, strerror(err));
 		close(fd);
 		return rc;
 	}
@@ -418,6 +422,53 @@ static int __toggle_ras_mc_event(struct ras_events *ras,
 }
 
 /**
+ * toggle_ras_events - toggle the registered events in a tracing directory
+ * @ras: tracing context with @ras->tracing set
+ * @enable: nonzero to enable events, zero to disable them
+ *
+ * Events missing from @ras->tracing are skipped.
+ *
+ * Return:
+ * 0 if every toggle succeeded, otherwise the failed results ORed together.
+ */
+static int toggle_ras_events(struct ras_events *ras, int enable)
+{
+	struct ras_event_runtime *event;
+	int rc = 0;
+
+	LIST_FOREACH(event, &ras_event_handlers, node) {
+		const struct ras_event_entry *entry = event->entry;
+
+		/*
+		 * set_event rejects an event the kernel lacks with -EINVAL;
+		 * the daemon skips those events too.
+		 */
+		if (!ras_event_exists(ras, entry->group, entry->event))
+			continue;
+
+		rc |= __toggle_ras_mc_event(ras, entry->group, entry->event,
+					    enable);
+	}
+
+	return rc;
+}
+
+#ifdef HAVE_UNITTEST
+/**
+ * ras_events_test_toggle - unit-test access to toggle_ras_events()
+ * @ras: tracing context with @ras->tracing set
+ * @enable: nonzero to enable events, zero to disable them
+ *
+ * Return:
+ * the toggle_ras_events() result.
+ */
+int ras_events_test_toggle(struct ras_events *ras, int enable)
+{
+	return toggle_ras_events(ras, enable);
+}
+#endif
+
+/**
  * toggle_ras_mc_event - toggle every registered RAS trace event
  * @enable: nonzero to enable events, zero to disable them
  *
@@ -428,7 +479,6 @@ static int __toggle_ras_mc_event(struct ras_events *ras,
  */
 int toggle_ras_mc_event(int enable)
 {
-	struct ras_event_runtime *event;
 	struct ras_events *ras;
 	int rc = 0;
 
@@ -444,9 +494,7 @@ int toggle_ras_mc_event(int enable)
 		goto free_ras;
 	}
 
-	LIST_FOREACH(event, &ras_event_handlers, node)
-		rc |= __toggle_ras_mc_event(ras, event->entry->group,
-					    event->entry->event, enable);
+	rc = toggle_ras_events(ras, enable);
 
 free_ras:
 	free(ras);
