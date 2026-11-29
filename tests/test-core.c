@@ -9,6 +9,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -294,6 +295,81 @@ static void test_ras_events_cleanup(void **state)
 	close(pipefd[1]);
 }
 
+static void read_and_clear_set_event(const char *dir, char *buf, size_t len)
+{
+	char path[PATH_MAX];
+	ssize_t size;
+	int fd;
+
+	snprintf(path, sizeof(path), "%s/set_event", dir);
+	fd = open(path, O_RDWR);
+	assert_true(fd >= 0);
+	size = read(fd, buf, len - 1);
+	assert_true(size >= 0);
+	buf[size] = '\0';
+	assert_int_equal(ftruncate(fd, 0), 0);
+	assert_int_equal(close(fd), 0);
+}
+
+/*
+ * The kernel rejects a set_event write naming an event it lacks with
+ * -EINVAL, so --enable and --disable must only write the events present.
+ * ras:mc_event is always built, and it is the only event this directory has.
+ */
+static void test_toggle_skips_absent_events(void **state)
+{
+	static const char * const subdirs[] = {
+		"events", "events/ras", "events/ras/mc_event",
+	};
+	struct ras_events ras = { .daemon_active_fd = -1 };
+	char dir[] = "/tmp/rasdaemon-tracing-XXXXXX";
+	char *saved = choices_disable;
+	char path[PATH_MAX], buf[4096];
+	size_t i;
+	int fd;
+
+	assert_non_null(mkdtemp(dir));
+	for (i = 0; i < ARRAY_SIZE(subdirs); i++) {
+		snprintf(path, sizeof(path), "%s/%s", dir, subdirs[i]);
+		assert_int_equal(mkdir(path, 0700), 0);
+	}
+	snprintf(path, sizeof(path), "%s/set_event", dir);
+	fd = open(path, O_CREAT | O_WRONLY, 0600);
+	assert_true(fd >= 0);
+	assert_int_equal(close(fd), 0);
+	strscpy(ras.tracing, dir, sizeof(ras.tracing));
+	choices_disable = NULL;
+
+	assert_int_equal(ras_events_test_toggle(&ras, 1), 0);
+	read_and_clear_set_event(dir, buf, sizeof(buf));
+	assert_string_equal(buf, "ras:mc_event\n");
+
+	assert_int_equal(ras_events_test_toggle(&ras, 0), 0);
+	read_and_clear_set_event(dir, buf, sizeof(buf));
+	assert_string_equal(buf, "!ras:mc_event\n");
+
+	/* A failed write names the event and the error. */
+	assert_int_equal(unlink(path), 0);
+	assert_int_equal(symlink("/dev/full", path), 0);
+	ras_logger_clean();
+	mock_output = true;
+	assert_int_not_equal(ras_events_test_toggle(&ras, 1), 0);
+	snprintf(buf, sizeof(buf),
+		 "\tCan't write ras:mc_event to set_event: %s\n",
+		 strerror(ENOSPC));
+	assert_non_null(mock_log_buf);
+	assert_string_equal(mock_log_buf, buf);
+	ras_logger_clean();
+
+	choices_disable = saved;
+	assert_int_equal(unlink(path), 0);
+	for (i = ARRAY_SIZE(subdirs); i-- > 0;) {
+		snprintf(path, sizeof(path), "%s/%s", dir, subdirs[i]);
+		assert_int_equal(rmdir(path), 0);
+	}
+	assert_int_equal(rmdir(dir), 0);
+}
+
 static int consumer_calls;
 static int consumer_order[3];
 static void *consumer_data;
@@ -407,6 +483,7 @@ static const struct CMUnitTest tests[] = {
 	cmocka_unit_test(test_warn_once),
 	cmocka_unit_test(test_disabled_event_selection),
 	cmocka_unit_test(test_ras_events_cleanup),
+	cmocka_unit_test(test_toggle_skips_absent_events),
 	cmocka_unit_test_setup(test_event_consumers, consumer_test_setup),
 };
 
