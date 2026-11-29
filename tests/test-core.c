@@ -370,6 +370,28 @@ static void test_toggle_skips_absent_events(void **state)
 	assert_int_equal(rmdir(dir), 0);
 }
 
+/* An event the kernel lacks is skipped with a notice, not as an error. */
+static void test_absent_event_is_skipped(void **state)
+{
+	struct ras_events ras = { .daemon_active_fd = -1 };
+	char dir[] = "/tmp/rasdaemon-tracing-XXXXXX";
+
+	assert_non_null(mkdtemp(dir));
+	strscpy(ras.tracing, dir, sizeof(ras.tracing));
+	ras_logger_clean();
+	mock_output = true;
+
+	/* Negative results are failures; positive ones mean skipped. */
+	assert_true(ras_events_test_add_absent(&ras, "devlink",
+					       "devlink_health_report") > 0);
+	assert_non_null(mock_log_buf);
+	assert_string_equal(mock_log_buf,
+			    "\tdevlink:devlink_health_report not available on this kernel\n");
+
+	ras_logger_clean();
+	assert_int_equal(rmdir(dir), 0);
+}
+
 static int consumer_calls;
 static int consumer_order[3];
 static void *consumer_data;
@@ -484,6 +506,7 @@ static const struct CMUnitTest tests[] = {
 	cmocka_unit_test(test_disabled_event_selection),
 	cmocka_unit_test(test_ras_events_cleanup),
 	cmocka_unit_test(test_toggle_skips_absent_events),
+	cmocka_unit_test(test_absent_event_is_skipped),
 	cmocka_unit_test_setup(test_event_consumers, consumer_test_setup),
 };
 

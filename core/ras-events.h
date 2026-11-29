@@ -299,6 +299,8 @@ int handle_ras_events(struct ras_events *ras);
 #ifdef HAVE_UNITTEST
 bool ras_events_test_is_disabled(const char *group, const char *event);
 int ras_events_test_toggle(struct ras_events *ras, int enable);
+int ras_events_test_add_absent(struct ras_events *ras, const char *group,
+			       const char *event);
 #endif
 
 #define REGISTER_RAS_EVENT(entry) \

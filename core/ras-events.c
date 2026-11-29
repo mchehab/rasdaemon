@@ -1347,7 +1347,7 @@ int ras_event_register(const struct ras_event_entry *entry)
  *
  * Return:
  * * 0 - the handler was registered and its trace event enabled
- * * @EVENT_DISABLED - its format node is absent or it is configured off
+ * * @EVENT_DISABLED - the kernel lacks the event or it is configured off
  * * -EOVERFLOW - the dynamically grown format buffer would overflow
  * * otherwise - a negative discovery, I/O, parsing, filter, or enable error
  *
@@ -1364,10 +1364,11 @@ static int add_event_handler(struct ras_events *ras,
 	char *page, fname[MAX_PATH + 1];
 	struct tep_event_filter *filter = NULL;
 
+	/* A kernel built without a driver or option lacks its events */
 	if (!check_event_exist(ras, group, event)) {
-		log(ALL, LOG_WARNING, "%s:%s event not exist\n",
+		log(ALL, LOG_INFO, "%s:%s not available on this kernel\n",
 		    group, event);
-		return -EINVAL;
+		return EVENT_DISABLED;
 	}
 
 	snprintf(fname, sizeof(fname), "events/%s/%s/format", group, event);
@@ -1490,6 +1491,25 @@ static int add_event_handler(struct ras_events *ras,
 
 	return 0;
 }
+
+#ifdef HAVE_UNITTEST
+/**
+ * ras_events_test_add_absent - unit-test access to add_event_handler()
+ * @ras: tracing context with @ras->tracing set
+ * @group: trace subsystem missing from @ras->tracing
+ * @event: trace event name missing from @ras->tracing
+ *
+ * No parser or callback is passed, so the event must not exist.
+ *
+ * Return:
+ * the add_event_handler() result.
+ */
+int ras_events_test_add_absent(struct ras_events *ras, const char *group,
+			       const char *event)
+{
+	return add_event_handler(ras, NULL, 0, group, event, NULL, NULL, 0);
+}
+#endif
 
 /**
  * ras_events_prepare - initialize tracing and all registered event handlers
