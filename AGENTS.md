@@ -20,6 +20,9 @@ contribution before submission.
   contributor's real name, certifying the Developer Certificate of Origin 1.1.
   Never invent a human identity, sign-off, review, or approval. An agent cannot
   certify the DCO on a human's behalf.
+- Do not add AI-assistance attribution or tool/vendor/session-specific commit
+  trailers or metadata, such as `Assisted-by:` or `Claude-Session:`. Keep commit
+  metadata limited to the project's normal submission trailers.
 - Automated checks and another LLM's review do not replace human review.
 
 ## Contribution workflow
