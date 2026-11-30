@@ -386,7 +386,7 @@ static void test_absent_event_is_skipped(void **state)
 					       "devlink_health_report") > 0);
 	assert_non_null(mock_log_buf);
 	assert_string_equal(mock_log_buf,
-			    "\tdevlink:devlink_health_report not available on this kernel\n");
+			    "\tdevlink:devlink_health_report not available on this machine or kernel\n");
 
 	ras_logger_clean();
 	assert_int_equal(rmdir(dir), 0);

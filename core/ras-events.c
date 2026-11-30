@@ -1366,7 +1366,7 @@ static int add_event_handler(struct ras_events *ras,
 
 	/* A kernel built without a driver or option lacks its events */
 	if (!check_event_exist(ras, group, event)) {
-		log(ALL, LOG_INFO, "%s:%s not available on this kernel\n",
+		log(ALL, LOG_INFO, "%s:%s not available on this machine or kernel\n",
 		    group, event);
 		return EVENT_DISABLED;
 	}
