@@ -67,6 +67,14 @@ enum {
 	TRACE_SIGNAL_LOSE_INFO,
 };
 
+#ifndef BUS_MCEERR_AR
+#define BUS_MCEERR_AR 4
+#endif
+
+#ifndef BUS_MCEERR_AO
+#define BUS_MCEERR_AO 5
+#endif
+
 static char *signal_msg[] = {
 	[BUS_ADRALN] = "invalid address alignment",
 	[BUS_ADRERR] = "non-existent address",
