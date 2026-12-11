@@ -1924,11 +1924,72 @@ static void test_amd_smca_bank_types(void **state)
 			    "Don't know how to decode this bank");
 }
 
+/* Return the decoded label, the text before the first ':'. */
+static const char *diamond_label(uint8_t bank, uint32_t apicid,
+				 uint64_t status, struct mce_event *event)
+{
+	struct ras_events ras = { 0 };
+	char *colon;
+
+	memset(event, 0, sizeof(*event));
+	event->bank = bank;
+	event->apicid = apicid;
+	event->status = status;
+	diamond_decode_model(CPU_DIAMONDRAPIDS, &ras, event);
+
+	colon = strchr(event->error_msg, ':');
+	assert_non_null(colon);
+	assert_null(strstr(colon, "channel:"));
+	*colon = '\0';
+
+	return event->error_msg;
+}
+
+static void test_diamond_memory_channels(void **state)
+{
+	/*
+	 * x2APIC ID bit 3 selects the IMH. 0x80 and 0x68 are the APIC IDs
+	 * of CPUs that logged errors from IMH0 and IMH1.
+	 */
+	static const struct {
+		uint8_t bank;
+		uint32_t apicid;
+		const char *label;
+	} cases[] = {
+		{ 19, 0x80, "IMH0 CHAN4" },  { 19, 0x68, "IMH1 CHAN15" },
+		{ 20, 0x80, "IMH0 CHAN6" },  { 20, 0x68, "IMH1 CHAN13" },
+		{ 21, 0x80, "IMH0 CHAN2" },  { 21, 0x68, "IMH1 CHAN11" },
+		{ 22, 0x80, "IMH0 CHAN0" },  { 22, 0x68, "IMH1 CHAN9" },
+		{ 23, 0x80, "IMH0 CHAN12" }, { 23, 0x68, "IMH1 CHAN7" },
+		{ 24, 0x80, "IMH0 CHAN14" }, { 24, 0x68, "IMH1 CHAN5" },
+		{ 25, 0x80, "IMH0 CHAN10" }, { 25, 0x68, "IMH1 CHAN3" },
+		{ 26, 0x80, "IMH0 CHAN8" },  { 26, 0x68, "IMH1 CHAN1" },
+		/* Bit 2 alone does not select IMH1. */
+		{ 26, 0x04, "IMH0 CHAN8" },
+	};
+	/* Memory read error (MCACOD 0x0090) and a non-memory MCACOD. */
+	const uint64_t mem_ce = 0x8c00004200800090ULL;
+	const uint64_t other_ce = 0x8c00004200800405ULL;
+	struct mce_event event;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(cases); i++)
+		assert_string_equal(diamond_label(cases[i].bank,
+						  cases[i].apicid, mem_ce,
+						  &event),
+				    cases[i].label);
+
+	/* Only memory errors get a channel. */
+	assert_string_equal(diamond_label(22, 0x68, other_ce, &event),
+			    "IMH1 MCCHAN");
+}
+
 static const struct CMUnitTest mce_tests[] = {
 	cmocka_unit_test(test_mce_priv_cleanup),
 	cmocka_unit_test(test_mce_vendor_decoders),
 	cmocka_unit_test(test_amd_uncorrected_classification),
 	cmocka_unit_test(test_amd_smca_bank_types),
+	cmocka_unit_test(test_diamond_memory_channels),
 };
 
 int test_mce(void)
