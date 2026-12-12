@@ -469,6 +469,15 @@ static int set_msr_bit(const char *fpath, int cpu, int msr, int bit)
 		    "Cannot read MSR_ERROR_CONTROL from %s\n", fpath);
 		goto out;
 	}
+	/*
+	 * Since Linux 5.11, the kernel sets MemError Log Enable at boot.
+	 * Every write through the msr driver taints the kernel with
+	 * CPU_OUT_OF_SPEC, so write only when the bit is still clear.
+	 */
+	if (data & bit) {
+		rc = 0;
+		goto out;
+	}
 	data |= bit;
 	if (pwrite(fd, &data, sizeof(data), msr) != sizeof(data)) {
 		log(ALL, LOG_ERR,

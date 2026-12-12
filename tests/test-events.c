@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "core/modules.h"
@@ -1957,12 +1958,59 @@ static void test_imc_log_unreadable_msr(void **state)
 	assert_int_equal(unlink(path), 0);
 }
 
+static int create_msr_file(char *path, unsigned long long value)
+{
+	int fd = mkstemp(path);
+
+	assert_true(fd >= 0);
+	assert_int_equal(pwrite(fd, &value, sizeof(value),
+				TEST_MSR_ERROR_CONTROL), sizeof(value));
+	return fd;
+}
+
+static void test_imc_log_sets_clear_bit(void **state)
+{
+	char path[] = "/tmp/rasdaemon-msr-XXXXXX";
+	int fd = create_msr_file(path, 0x10);
+	unsigned long long value;
+
+	assert_int_equal(mce_intel_test_set_msr_bit(path, TEST_MSR_ERROR_CONTROL,
+						    TEST_MEM_ERROR_LOG), 0);
+	assert_int_equal(pread(fd, &value, sizeof(value),
+			       TEST_MSR_ERROR_CONTROL), sizeof(value));
+	assert_int_equal(value, 0x10 | TEST_MEM_ERROR_LOG);
+	assert_int_equal(close(fd), 0);
+	assert_int_equal(unlink(path), 0);
+}
+
+static void test_imc_log_keeps_set_bit(void **state)
+{
+	static const struct timespec old[2] = {
+		{ .tv_sec = 1 }, { .tv_sec = 1 },
+	};
+	char path[] = "/tmp/rasdaemon-msr-XXXXXX";
+	int fd = create_msr_file(path, 0x10 | TEST_MEM_ERROR_LOG);
+	struct stat st;
+
+	/* A write updates the modification time, even with the same value */
+	assert_int_equal(futimens(fd, old), 0);
+	assert_int_equal(mce_intel_test_set_msr_bit(path, TEST_MSR_ERROR_CONTROL,
+						    TEST_MEM_ERROR_LOG), 0);
+	assert_int_equal(fstat(fd, &st), 0);
+	assert_int_equal(st.st_mtim.tv_sec, 1);
+	assert_int_equal(st.st_mtim.tv_nsec, 0);
+	assert_int_equal(close(fd), 0);
+	assert_int_equal(unlink(path), 0);
+}
+
 static const struct CMUnitTest mce_tests[] = {
 	cmocka_unit_test(test_mce_priv_cleanup),
 	cmocka_unit_test(test_mce_vendor_decoders),
 	cmocka_unit_test(test_amd_uncorrected_classification),
 	cmocka_unit_test(test_amd_smca_bank_types),
 	cmocka_unit_test(test_imc_log_unreadable_msr),
+	cmocka_unit_test(test_imc_log_sets_clear_bit),
+	cmocka_unit_test(test_imc_log_keeps_set_bit),
 };
 
 int test_mce(void)
