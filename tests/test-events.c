@@ -1924,11 +1924,45 @@ static void test_amd_smca_bank_types(void **state)
 			    "Don't know how to decode this bank");
 }
 
+/*
+ * A temporary file stands for /dev/cpu/N/msr: the msr driver reads and
+ * writes a register at the file offset of its address.
+ */
+#define TEST_MSR_ERROR_CONTROL	0x17f
+#define TEST_MEM_ERROR_LOG	0x2
+
+static void test_imc_log_unreadable_msr(void **state)
+{
+	char path[] = "/tmp/rasdaemon-msr-XXXXXX";
+	int fd = mkstemp(path);
+	int free_fd;
+
+	assert_true(fd >= 0);
+	assert_int_equal(close(fd), 0);
+
+	/* The lowest free descriptor shows whether the call leaves one open */
+	free_fd = open("/dev/null", O_RDONLY);
+	assert_true(free_fd >= 0);
+	assert_int_equal(close(free_fd), 0);
+
+	ras_logger_clean();
+	assert_int_equal(mce_intel_test_set_msr_bit(path, TEST_MSR_ERROR_CONTROL,
+						    TEST_MEM_ERROR_LOG),
+			 -EINVAL);
+	ras_logger_clean();
+
+	fd = open("/dev/null", O_RDONLY);
+	assert_int_equal(fd, free_fd);
+	assert_int_equal(close(fd), 0);
+	assert_int_equal(unlink(path), 0);
+}
+
 static const struct CMUnitTest mce_tests[] = {
 	cmocka_unit_test(test_mce_priv_cleanup),
 	cmocka_unit_test(test_mce_vendor_decoders),
 	cmocka_unit_test(test_amd_uncorrected_classification),
 	cmocka_unit_test(test_amd_smca_bank_types),
+	cmocka_unit_test(test_imc_log_unreadable_msr),
 };
 
 int test_mce(void)

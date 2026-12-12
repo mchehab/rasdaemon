@@ -434,13 +434,23 @@ int parse_intel_event(struct ras_events *ras, struct mce_event *e)
 /*
  * Code to enable iMC logs
  */
-static int domsr(int cpu, int msr, int bit)
-{
-	char fpath[32];
-	unsigned long long data;
-	int fd;
 
-	snprintf(fpath, sizeof(fpath), "/dev/cpu/%d/msr", cpu);
+/**
+ * set_msr_bit - set a bit of a register through the msr driver
+ * @fpath: msr device of @cpu, such as /dev/cpu/0/msr
+ * @cpu: CPU number, used in messages
+ * @msr: register address, used as the file offset
+ * @bit: mask of the bit to set
+ *
+ * Return:
+ * * 0 - the bit is set
+ * * -EINVAL - the device cannot be opened, or the bit cannot be read or set
+ */
+static int set_msr_bit(const char *fpath, int cpu, int msr, int bit)
+{
+	unsigned long long data;
+	int fd, rc = -EINVAL;
+
 	fd = open(fpath, O_RDWR);
 	if (fd == -1) {
 		switch (errno) {
@@ -457,26 +467,36 @@ static int domsr(int cpu, int msr, int bit)
 	if (pread(fd, &data, sizeof(data), msr) != sizeof(data)) {
 		log(ALL, LOG_ERR,
 		    "Cannot read MSR_ERROR_CONTROL from %s\n", fpath);
-		return -EINVAL;
+		goto out;
 	}
 	data |= bit;
 	if (pwrite(fd, &data, sizeof(data), msr) != sizeof(data)) {
 		log(ALL, LOG_ERR,
 		    "Cannot write MSR_ERROR_CONTROL to %s\n", fpath);
-		return -EINVAL;
+		goto out;
 	}
 	if (pread(fd, &data, sizeof(data), msr) != sizeof(data)) {
 		log(ALL, LOG_ERR,
 		    "Cannot re-read MSR_ERROR_CONTROL from %s\n", fpath);
-		return -EINVAL;
+		goto out;
 	}
 	if ((data & bit) == 0) {
 		log(ALL, LOG_ERR,
 		    "Failed to set imc_log on cpu %d\n", cpu);
-		return -EINVAL;
+		goto out;
 	}
+	rc = 0;
+out:
 	close(fd);
-	return 0;
+	return rc;
+}
+
+static int domsr(int cpu, int msr, int bit)
+{
+	char fpath[32];
+
+	snprintf(fpath, sizeof(fpath), "/dev/cpu/%d/msr", cpu);
+	return set_msr_bit(fpath, cpu, msr, bit);
 }
 
 int set_intel_imc_log(enum cputype cputype, unsigned int ncpus)
@@ -504,3 +524,10 @@ int set_intel_imc_log(enum cputype cputype, unsigned int ncpus)
 
 	return 0;
 }
+
+#ifdef HAVE_UNITTEST
+int mce_intel_test_set_msr_bit(const char *fpath, int msr, int bit)
+{
+	return set_msr_bit(fpath, 0, msr, bit);
+}
+#endif
