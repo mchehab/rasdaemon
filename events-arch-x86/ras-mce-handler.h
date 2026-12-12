@@ -118,6 +118,9 @@ void free_mce_priv(struct ras_events *ras);
 
 /* enables intel iMC logs */
 int set_intel_imc_log(enum cputype cputype, unsigned int ncpus);
+#ifdef HAVE_UNITTEST
+int mce_intel_test_set_msr_bit(const char *fpath, int msr, int bit);
+#endif
 
 /* Undertake AMD SMCA Error Decoding */
 void decode_smca_error(struct mce_event *e, struct mce_priv *m);
