@@ -1950,6 +1950,9 @@ static void test_imc_log_unreadable_msr(void **state)
 	assert_int_equal(mce_intel_test_set_msr_bit(path, TEST_MSR_ERROR_CONTROL,
 						    TEST_MEM_ERROR_LOG),
 			 -EINVAL);
+	assert_non_null(mock_log_buf);
+	assert_string_equal(mock_log_buf,
+			    "\tMSR_ERROR_CONTROL not available on this machine, imc_log not set\n");
 	ras_logger_clean();
 
 	fd = open("/dev/null", O_RDONLY);

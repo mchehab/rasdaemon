@@ -465,8 +465,12 @@ static int set_msr_bit(const char *fpath, int cpu, int msr, int bit)
 		}
 	}
 	if (pread(fd, &data, sizeof(data), msr) != sizeof(data)) {
-		log(ALL, LOG_ERR,
-		    "Cannot read MSR_ERROR_CONTROL from %s\n", fpath);
+		/*
+		 * The read fails in KVM guests and on some hosts. The kernel
+		 * also skips the bit in that case, in intel_imc_init().
+		 */
+		log(ALL, LOG_INFO,
+		    "MSR_ERROR_CONTROL not available on this machine, imc_log not set\n");
 		goto out;
 	}
 	/*
