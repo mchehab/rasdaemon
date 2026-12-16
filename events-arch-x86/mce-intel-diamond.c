@@ -237,9 +237,17 @@ static struct field mcchan8[] = {
 	{}
 };
 
+static const int imh0_channels[] = {
+	4, 6, 2, 0, 12, 14, 10, 8
+};
+
+static const int imh1_channels[] = {
+	15, 13, 11, 9, 7, 5, 3, 1
+};
+
 static int diamond_imh(struct mce_event *e)
 {
-	return (e->apicid >> 2) & 1;
+	return (e->apicid >> 3) & 1;
 }
 
 static void diamond_imc_misc(struct mce_event *e)
@@ -312,7 +320,10 @@ static void diamond_memerr_misc(struct mce_event *e, int *channel, int *dimm)
 	if (e->bank < 19 || e->bank > 26)
 		return;
 
-	channel[0] = e->bank - 19 + 8 * diamond_imh(e);
+	if (diamond_imh(e))
+		channel[0] = imh1_channels[e->bank - 19];
+	else
+		channel[0] = imh0_channels[e->bank - 19];
 }
 
 void diamond_decode_model(enum cputype cputype, struct ras_events *ras, struct mce_event *e)
@@ -320,6 +331,8 @@ void diamond_decode_model(enum cputype cputype, struct ras_events *ras, struct m
 	uint64_t f, status = e->status;
 	int channel = -1, dimm = -1;
 	int imh = diamond_imh(e);
+
+	diamond_memerr_misc(e, &channel, &dimm);
 
 	switch (e->bank) {
 	case 4:
@@ -369,7 +382,10 @@ void diamond_decode_model(enum cputype cputype, struct ras_events *ras, struct m
 		}
 		break;
 	case 19 ... 26:
-		mce_snprintf(e->error_msg, "IMH%d MCCHAN: ", imh);
+		if (channel != -1)
+			mce_snprintf(e->error_msg, "IMH%d CHAN%d: ", imh, channel);
+		else
+			mce_snprintf(e->error_msg, "IMH%d MCCHAN: ", imh);
 
 		f = EXTRACT(status, 16, 23);
 		switch (EXTRACT(status, 24, 31)) {
@@ -396,10 +412,6 @@ void diamond_decode_model(enum cputype cputype, struct ras_events *ras, struct m
 		break;
 	}
 
-	/* Parse the reported channel and DIMM. */
-	diamond_memerr_misc(e, &channel, &dimm);
-	if (channel != -1)
-		mce_snprintf(e->error_msg, "channel: %d", channel);
 	if (dimm != -1)
 		mce_snprintf(e->error_msg, "dimm: %d", dimm);
 }
