@@ -102,6 +102,7 @@ static void decode_nvidia_cper_sec(struct ras_ns_ev_decoder *ev_decoder,
 }
 
 #define NVIDIA_VERA_VERSION 1
+#define NVIDIA_VERA_CPU_INFO_MAJOR 0
 
 static uint16_t nvidia_vera_le16(const void *p)
 {
@@ -404,6 +405,8 @@ static int nvidia_decode_vera_header(const void *buf, size_t len,
 		return -ENODATA;
 
 	cpu_info = (const void *)(bytes + offset);
+	if ((nvidia_vera_le16(&cpu_info->info_version) >> 8) != NVIDIA_VERA_CPU_INFO_MAJOR)
+		return -EOPNOTSUPP;
 	if (cpu_info->info_size < sizeof(*cpu_info))
 		return -EINVAL;
 	if (len - offset < cpu_info->info_size)
@@ -444,7 +447,7 @@ static int nvidia_decode_vera_context(const uint8_t *bytes, size_t len,
 	ctx->data_format_type = nvidia_vera_le16(&wire->data_format_type);
 	ctx->data_size = nvidia_vera_le32(&wire->data_size);
 
-	if (ctx->context_size < sizeof(*wire))
+	if (ctx->context_size < sizeof(*wire) || ctx->context_size % 16)
 		return -EINVAL;
 
 	ret = nvidia_vera_validate_context_data(ctx->data_format_type, ctx->data_size);
@@ -454,8 +457,9 @@ static int nvidia_decode_vera_context(const uint8_t *bytes, size_t len,
 	if (ctx->data_size > remaining - sizeof(*wire))
 		return -ENODATA;
 
+	/* Only legacy opaque contexts exclude the data from the size. */
 	advance = ctx->context_size;
-	if (advance == sizeof(*wire))
+	if (!ctx->data_format_type && advance == sizeof(*wire))
 		advance += ctx->data_size;
 	else if (ctx->data_size > advance - sizeof(*wire))
 		return -EINVAL;
