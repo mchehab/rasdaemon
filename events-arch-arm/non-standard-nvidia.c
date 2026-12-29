@@ -52,9 +52,9 @@ static void decode_nvidia_cper_sec(struct ras_ns_ev_decoder *ev_decoder,
 	uint32_t i, reg_data_len;
 	const struct nvidia_reg_pair *regs;
 
-	trace_seq_printf(s, "%s %s\n",
+	trace_seq_printf(s, "%s %.*s\n",
 			 nvidia_reg_names[NVIDIA_FIELD_SIGNATURE],
-			 err->signature);
+			 (int)sizeof(err->signature), err->signature);
 	trace_seq_printf(s, "%s %u\n",
 			 nvidia_reg_names[NVIDIA_FIELD_ERROR_TYPE],
 			 err->error_type);
@@ -77,7 +77,7 @@ static void decode_nvidia_cper_sec(struct ras_ns_ev_decoder *ev_decoder,
 	/* Calculate register data length */
 	reg_data_len = len - sizeof(struct nvidia_cper_sec);
 
-	if (err->number_regs > 0 && reg_data_len > 0) {
+	if (err->number_regs > 0) {
 		uint32_t expected_size = err->number_regs * sizeof(struct nvidia_reg_pair);
 
 		trace_seq_printf(s, "%s %u bytes (%u register pairs)\n",
