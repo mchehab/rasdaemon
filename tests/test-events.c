@@ -2454,12 +2454,53 @@ static void test_nvidia_vera_bounds(void **state)
 	}
 }
 
+static void test_nvidia_vera_pcie(void **state)
+{
+	/* Nine register pairs followed by the metadata validity mask. */
+	uint8_t payload[640] = {
+		1, 1, [16] = 'P', 'C', 'I', 'e', [34] = 32,
+		[64] = 16, [76] = 0x30, 0x02,
+		[80] = 1, [88] = 2, [208] = 3, [216] = 4, [224] = 5,
+	};
+	struct trace_seq seq;
+
+	decode_nvidia(NVIDIA_VERA_SEC_TYPE_UUID, &seq, payload, sizeof(payload), 0);
+	assert_non_null(strstr(seq.buffer, "format=0 format_version=0 context_size=16 data_size=560"));
+	assert_non_null(strstr(seq.buffer, "opaque_prefix: 01000000000000000200000000000000\n"));
+	assert_non_null(strstr(seq.buffer, "context[0]_entries: 9\n"));
+	assert_non_null(strstr(seq.buffer, "reg[8]: addr=0x0000000000000003 val=0x0000000000000004"));
+	assert_null(strstr(seq.buffer, "reg[9]"));
+	trace_seq_destroy(&seq);
+
+	decode_nvidia(NVIDIA_VERA_SEC_TYPE_UUID, &seq, payload, sizeof(payload) - 1, -1);
+	trace_seq_destroy(&seq);
+
+	/* Require the complete signature, including its padding. */
+	payload[21] = 1;
+	decode_nvidia(NVIDIA_VERA_SEC_TYPE_UUID, &seq, payload, sizeof(payload), 0);
+	assert_null(strstr(seq.buffer, "context[0].reg["));
+	trace_seq_destroy(&seq);
+
+	payload[21] = 0;
+	payload[76] = 0x2c;
+	decode_nvidia(NVIDIA_VERA_SEC_TYPE_UUID, &seq, payload, sizeof(payload), 0);
+	assert_null(strstr(seq.buffer, "context[0].reg["));
+	trace_seq_destroy(&seq);
+
+	/* A numeric context still requires complete address/value pairs. */
+	payload[72] = 1;
+	decode_nvidia(NVIDIA_VERA_SEC_TYPE_UUID, &seq, payload, sizeof(payload), -1);
+	assert_non_null(strstr(seq.buffer, "context[0]: Malformed"));
+	trace_seq_destroy(&seq);
+}
+
 static const struct CMUnitTest nvidia_ns_tests[] = {
 	cmocka_unit_test(test_nvidia_decoder),
 	cmocka_unit_test(test_nvidia_grace_bounds),
 	cmocka_unit_test(test_nvidia_vera_context_count),
 	cmocka_unit_test(test_nvidia_vera_mixed_contexts),
 	cmocka_unit_test(test_nvidia_vera_bounds),
+	cmocka_unit_test(test_nvidia_vera_pcie),
 };
 
 int test_nvidia_ns(void)

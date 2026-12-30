@@ -6,6 +6,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -188,6 +189,7 @@ struct nvidia_vera_decoded {
 	uint8_t chip_serial_number[16];
 	uint64_t instance_base;
 	size_t context_offset;
+	bool pcie;
 };
 
 static void nvidia_trace_hex_bytes(struct trace_seq *s, const uint8_t *buf, size_t len)
@@ -318,8 +320,9 @@ static int nvidia_vera_validate_context_data(uint16_t data_format_type,
 
 static void nvidia_vera_print_context(struct trace_seq *s,
 				      const struct nvidia_vera_context *ctx,
-				      unsigned int index)
+				      unsigned int index, bool pcie)
 {
+	struct nvidia_vera_context registers;
 	int entries;
 	unsigned int i;
 	uint64_t addr64, val64;
@@ -338,7 +341,17 @@ static void nvidia_vera_print_context(struct trace_seq *s,
 		trace_seq_printf(s, "context[%u]_opaque_prefix: ", index);
 		nvidia_trace_hex_bytes(s, ctx->data, prefix_len);
 		trace_seq_printf(s, "\n");
-		return;
+
+		/* PCIe RASv2 has nine register pairs before its validity mask and metadata. */
+		if (!pcie || ctx->context_version || ctx->data_format_version ||
+		    ctx->context_size != sizeof(struct nvidia_vera_context_sec) ||
+		    ctx->data_size != 560)
+			return;
+
+		registers = *ctx;
+		registers.data_format_type = 1;
+		registers.data_size = 9 * 16;
+		ctx = &registers;
 	}
 
 	entries = nvidia_vera_context_entry_count(ctx);
@@ -386,6 +399,7 @@ static void nvidia_vera_print_context(struct trace_seq *s,
 static int nvidia_decode_vera_header(const void *buf, size_t len,
 				     struct nvidia_vera_decoded *decoded)
 {
+	static const char pcie_signature[16] = "PCIe";
 	const struct nvidia_vera_event_sec *event = buf;
 	const struct nvidia_vera_cpu_info *cpu_info;
 	const uint8_t *bytes = buf;
@@ -428,6 +442,11 @@ static int nvidia_decode_vera_header(const void *buf, size_t len,
 	       sizeof(cpu_info->chip_serial_number));
 	decoded->instance_base = nvidia_vera_le64(&cpu_info->instance_base);
 	decoded->context_offset = offset + cpu_info->info_size;
+	decoded->pcie = len == 640 && event->event_context_count == 1 &&
+			!nvidia_vera_le16(&cpu_info->info_version) &&
+			cpu_info->info_size == sizeof(*cpu_info) &&
+			!memcmp(event->source_module_signature, pcie_signature,
+				sizeof(pcie_signature));
 	return 0;
 }
 
@@ -633,7 +652,7 @@ static int nvidia_vera_ns_decode(struct ras_events *ras,
 			trace_seq_printf(s, "context[%u]: ", i);
 			goto invalid;
 		}
-		nvidia_vera_print_context(s, &ctx, i);
+		nvidia_vera_print_context(s, &ctx, i, decoded.pcie);
 	}
 
 	WARN_ONCE(ras->record_events && !nvidia_vera_ns_db.stmt, ALL,
