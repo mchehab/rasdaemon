@@ -6,6 +6,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -52,9 +53,9 @@ static void decode_nvidia_cper_sec(struct ras_ns_ev_decoder *ev_decoder,
 	uint32_t i, reg_data_len;
 	const struct nvidia_reg_pair *regs;
 
-	trace_seq_printf(s, "%s %s\n",
+	trace_seq_printf(s, "%s %.*s\n",
 			 nvidia_reg_names[NVIDIA_FIELD_SIGNATURE],
-			 err->signature);
+			 (int)sizeof(err->signature), err->signature);
 	trace_seq_printf(s, "%s %u\n",
 			 nvidia_reg_names[NVIDIA_FIELD_ERROR_TYPE],
 			 err->error_type);
@@ -77,7 +78,7 @@ static void decode_nvidia_cper_sec(struct ras_ns_ev_decoder *ev_decoder,
 	/* Calculate register data length */
 	reg_data_len = len - sizeof(struct nvidia_cper_sec);
 
-	if (err->number_regs > 0 && reg_data_len > 0) {
+	if (err->number_regs > 0) {
 		uint32_t expected_size = err->number_regs * sizeof(struct nvidia_reg_pair);
 
 		trace_seq_printf(s, "%s %u bytes (%u register pairs)\n",
@@ -101,8 +102,8 @@ static void decode_nvidia_cper_sec(struct ras_ns_ev_decoder *ev_decoder,
 	}
 }
 
-#define NVIDIA_VERA_MAX_CONTEXTS 16
 #define NVIDIA_VERA_VERSION 1
+#define NVIDIA_VERA_CPU_INFO_MAJOR 0
 
 static uint16_t nvidia_vera_le16(const void *p)
 {
@@ -187,7 +188,8 @@ struct nvidia_vera_decoded {
 	uint32_t architecture;
 	uint8_t chip_serial_number[16];
 	uint64_t instance_base;
-	struct nvidia_vera_context contexts[NVIDIA_VERA_MAX_CONTEXTS];
+	size_t context_offset;
+	bool pcie;
 };
 
 static void nvidia_trace_hex_bytes(struct trace_seq *s, const uint8_t *buf, size_t len)
@@ -318,8 +320,9 @@ static int nvidia_vera_validate_context_data(uint16_t data_format_type,
 
 static void nvidia_vera_print_context(struct trace_seq *s,
 				      const struct nvidia_vera_context *ctx,
-				      unsigned int index)
+				      unsigned int index, bool pcie)
 {
+	struct nvidia_vera_context registers;
 	int entries;
 	unsigned int i;
 	uint64_t addr64, val64;
@@ -338,7 +341,17 @@ static void nvidia_vera_print_context(struct trace_seq *s,
 		trace_seq_printf(s, "context[%u]_opaque_prefix: ", index);
 		nvidia_trace_hex_bytes(s, ctx->data, prefix_len);
 		trace_seq_printf(s, "\n");
-		return;
+
+		/* PCIe RASv2 has nine register pairs before its validity mask and metadata. */
+		if (!pcie || ctx->context_version || ctx->data_format_version ||
+		    ctx->context_size != sizeof(struct nvidia_vera_context_sec) ||
+		    ctx->data_size != 560)
+			return;
+
+		registers = *ctx;
+		registers.data_format_type = 1;
+		registers.data_size = 9 * 16;
+		ctx = &registers;
 	}
 
 	entries = nvidia_vera_context_entry_count(ctx);
@@ -383,18 +396,14 @@ static void nvidia_vera_print_context(struct trace_seq *s,
 	}
 }
 
-static int nvidia_decode_vera_cper_sec(const void *buf, size_t len,
-				       struct nvidia_vera_decoded *decoded)
+static int nvidia_decode_vera_header(const void *buf, size_t len,
+				     struct nvidia_vera_decoded *decoded)
 {
+	static const char pcie_signature[16] = "PCIe";
 	const struct nvidia_vera_event_sec *event = buf;
 	const struct nvidia_vera_cpu_info *cpu_info;
-	const struct nvidia_vera_context_sec *context;
 	const uint8_t *bytes = buf;
-	size_t data_end_advance;
-	size_t advance;
 	size_t offset;
-	int i;
-	int ret;
 
 	if (!buf || !decoded)
 		return -EINVAL;
@@ -410,14 +419,12 @@ static int nvidia_decode_vera_cper_sec(const void *buf, size_t len,
 		return -ENODATA;
 
 	cpu_info = (const void *)(bytes + offset);
+	if ((nvidia_vera_le16(&cpu_info->info_version) >> 8) != NVIDIA_VERA_CPU_INFO_MAJOR)
+		return -EOPNOTSUPP;
 	if (cpu_info->info_size < sizeof(*cpu_info))
 		return -EINVAL;
 	if (len - offset < cpu_info->info_size)
 		return -ENODATA;
-
-	offset += cpu_info->info_size;
-	if (event->event_context_count > NVIDIA_VERA_MAX_CONTEXTS)
-		return -E2BIG;
 
 	memset(decoded, 0, sizeof(*decoded));
 	memcpy(decoded->signature, event->source_module_signature,
@@ -434,58 +441,54 @@ static int nvidia_decode_vera_cper_sec(const void *buf, size_t len,
 	memcpy(decoded->chip_serial_number, cpu_info->chip_serial_number,
 	       sizeof(cpu_info->chip_serial_number));
 	decoded->instance_base = nvidia_vera_le64(&cpu_info->instance_base);
+	decoded->context_offset = offset + cpu_info->info_size;
+	decoded->pcie = len == 640 && event->event_context_count == 1 &&
+			!nvidia_vera_le16(&cpu_info->info_version) &&
+			cpu_info->info_size == sizeof(*cpu_info) &&
+			!memcmp(event->source_module_signature, pcie_signature,
+				sizeof(pcie_signature));
+	return 0;
+}
 
-	for (i = 0; i < event->event_context_count; i++) {
-		struct nvidia_vera_context *decoded_context = &decoded->contexts[i];
-		uint32_t context_size;
-		uint32_t data_size;
-		uint16_t data_format_type;
+static int nvidia_decode_vera_context(const uint8_t *bytes, size_t len,
+				      size_t *offset, struct nvidia_vera_context *ctx)
+{
+	const struct nvidia_vera_context_sec *wire;
+	size_t remaining = len - *offset;
+	size_t advance;
+	int ret;
 
-		if (len - offset < sizeof(*context))
-			return -ENODATA;
+	if (remaining < sizeof(*wire))
+		return -ENODATA;
 
-		context = (const void *)(bytes + offset);
-		context_size = nvidia_vera_le32(&context->context_size);
-		data_format_type = nvidia_vera_le16(&context->data_format_type);
-		data_size = nvidia_vera_le32(&context->data_size);
+	wire = (const void *)(bytes + *offset);
+	ctx->context_size = nvidia_vera_le32(&wire->context_size);
+	ctx->data_format_type = nvidia_vera_le16(&wire->data_format_type);
+	ctx->data_size = nvidia_vera_le32(&wire->data_size);
 
-		if (context_size < sizeof(*context))
-			return -EINVAL;
-		if (data_format_type > 4)
-			return -EOPNOTSUPP;
+	if (ctx->context_size < sizeof(*wire) || ctx->context_size % 16)
+		return -EINVAL;
 
-		data_end_advance = sizeof(*context) + (size_t)data_size;
-		if (data_end_advance < (size_t)data_size)
-			return -EOVERFLOW;
+	ret = nvidia_vera_validate_context_data(ctx->data_format_type, ctx->data_size);
+	if (ret)
+		return ret;
 
-		if (data_end_advance > len - offset)
-			return -ENODATA;
+	if (ctx->data_size > remaining - sizeof(*wire))
+		return -ENODATA;
 
-		if (context_size == sizeof(*context))
-			advance = data_end_advance;
-		else if (data_size <= context_size - sizeof(*context))
-			advance = context_size;
-		else
-			return -EINVAL;
+	/* Only legacy opaque contexts exclude the data from the size. */
+	advance = ctx->context_size;
+	if (!ctx->data_format_type && advance == sizeof(*wire))
+		advance += ctx->data_size;
+	else if (ctx->data_size > advance - sizeof(*wire))
+		return -EINVAL;
+	if (advance > remaining)
+		return -ENODATA;
 
-		if (advance > len - offset)
-			return -ENODATA;
-
-		ret = nvidia_vera_validate_context_data(data_format_type, data_size);
-		if (ret)
-			return ret;
-
-		decoded_context->context_size = context_size;
-		decoded_context->context_version =
-			nvidia_vera_le16(&context->context_version);
-		decoded_context->data_format_type = data_format_type;
-		decoded_context->data_format_version =
-			nvidia_vera_le16(&context->data_format_version);
-		decoded_context->data_size = data_size;
-		decoded_context->data = bytes + offset + sizeof(*context);
-		offset += advance;
-	}
-
+	ctx->context_version = nvidia_vera_le16(&wire->context_version);
+	ctx->data_format_version = nvidia_vera_le16(&wire->data_format_version);
+	ctx->data = bytes + *offset + sizeof(*wire);
+	*offset += advance;
 	return 0;
 }
 
@@ -610,23 +613,14 @@ static int nvidia_vera_ns_decode(struct ras_events *ras,
 				 struct ras_non_standard_event *event)
 {
 	struct nvidia_vera_decoded decoded;
+	struct nvidia_vera_context ctx;
 	char timestamp[64];
 	int rc, pos = 1;
 	unsigned int i;
 
-	if (event->length < sizeof(struct nvidia_vera_event_sec) +
-			   sizeof(struct nvidia_vera_cpu_info)) {
-		trace_seq_printf(s, "NVIDIA Vera CPER section too small: %u bytes\n",
-				 event->length);
-		return -1;
-	}
-
-	rc = nvidia_decode_vera_cper_sec(event->error, event->length, &decoded);
-	if (rc) {
-		trace_seq_printf(s, "Malformed NVIDIA Vera CPER section, error_data_length: %u, ret: %d\n",
-				 event->length, rc);
-		return -1;
-	}
+	rc = nvidia_decode_vera_header(event->error, event->length, &decoded);
+	if (rc)
+		goto invalid;
 
 	nvidia_format_timestamp(timestamp, sizeof(timestamp));
 
@@ -651,8 +645,16 @@ static int nvidia_vera_ns_decode(struct ras_events *ras,
 	trace_seq_printf(s, "event_context_count: %u\n",
 			 decoded.event_context_count);
 
-	for (i = 0; i < decoded.event_context_count; i++)
-		nvidia_vera_print_context(s, &decoded.contexts[i], i);
+	for (i = 0; i < decoded.event_context_count; i++) {
+		rc = nvidia_decode_vera_context(event->error, event->length,
+						&decoded.context_offset, &ctx);
+		if (rc) {
+			trace_seq_printf(s, "context[%u]: ", i);
+			goto invalid;
+		}
+		nvidia_vera_print_context(s, &ctx, i, decoded.pcie);
+	}
+
 	WARN_ONCE(ras->record_events && !nvidia_vera_ns_db.stmt, ALL,
 		  LOG_WARNING, "Can't insert into table %s: no statement\n",
 		  nvidia_vera_ns_db.desc->name);
@@ -686,6 +688,12 @@ static int nvidia_vera_ns_decode(struct ras_events *ras,
 	db_eval_stmt(nvidia_vera_ns_db.stmt, "NVIDIA Vera");
 
 	return 0;
+
+invalid:
+	trace_seq_printf(s, "%s NVIDIA Vera CPER section, error_data_length: %u, ret: %d\n",
+			 rc == -EOPNOTSUPP ? "Unsupported" : "Malformed",
+			 event->length, rc);
+	return -1;
 }
 
 static struct ras_ns_ev_decoder nvidia_ns_ev_decoder = {

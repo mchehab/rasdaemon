@@ -2314,6 +2314,20 @@ int test_jaguar_ns(void)
 #endif
 
 #ifdef HAVE_NVIDIA_NS_DECODE
+static void decode_nvidia(const char *uuid, struct trace_seq *seq,
+			  const void *payload, uint32_t length, int expected)
+{
+	struct ras_non_standard_event event = {
+		.error = payload,
+		.length = length,
+	};
+	struct ras_events ras = { 0 };
+
+	trace_seq_init(seq);
+	assert_int_equal(ras_ns_test_decode(uuid, &ras, seq, &event), expected);
+	trace_seq_terminate(seq);
+}
+
 static void test_nvidia_decoder(void **state)
 {
 	struct nvidia_cper_sec payload = {
@@ -2321,25 +2335,172 @@ static void test_nvidia_decoder(void **state)
 		.error_type = 1,
 		.number_regs = 0,
 	};
-	struct ras_non_standard_event event = {
-		.error = (const uint8_t *)&payload,
-		.length = sizeof(payload),
-	};
-	struct ras_events ras = { 0 };
 	struct trace_seq seq;
 
 	assert_true(decoder_is_registered(NVIDIA_GRACE_SEC_TYPE_UUID));
 	assert_true(decoder_is_registered(NVIDIA_VERA_SEC_TYPE_UUID));
-	trace_seq_init(&seq);
-	assert_int_equal(ras_ns_test_decode(NVIDIA_GRACE_SEC_TYPE_UUID, &ras,
-					    &seq, &event), 0);
-	trace_seq_terminate(&seq);
-	assert_non_null(strstr(seq.buffer, "NVIDIA"));
+	decode_nvidia(NVIDIA_GRACE_SEC_TYPE_UUID, &seq, &payload, sizeof(payload), 0);
+	assert_non_null(strstr(seq.buffer, "Signature: NVIDIA\n"));
+	assert_null(strstr(seq.buffer, "Data truncated"));
+	trace_seq_destroy(&seq);
+}
+
+static void test_nvidia_grace_bounds(void **state)
+{
+	struct nvidia_cper_sec payload = {
+		.error_type = 0x4141,
+		.number_regs = 1,
+	};
+	struct trace_seq seq;
+
+	memcpy(payload.signature, "0123456789abcdef", sizeof(payload.signature));
+	decode_nvidia(NVIDIA_GRACE_SEC_TYPE_UUID, &seq, &payload, sizeof(payload), 0);
+	assert_non_null(strstr(seq.buffer, "Signature: 0123456789abcdef\n"));
+	assert_non_null(strstr(seq.buffer, "Data truncated"));
+	trace_seq_destroy(&seq);
+
+	decode_nvidia(NVIDIA_GRACE_SEC_TYPE_UUID, &seq, &payload, sizeof(payload) - 1, -1);
+	assert_non_null(strstr(seq.buffer, "NVIDIA CPER section too small"));
+	trace_seq_destroy(&seq);
+}
+
+static void test_nvidia_vera_context_count(void **state)
+{
+	/* Event and CPU headers followed by 17 empty opaque contexts. */
+	uint8_t payload[64 + 17 * 16] = { 1, 17, [34] = 32 };
+	struct trace_seq seq;
+	size_t i;
+
+	for (i = 64; i < sizeof(payload); i += 16)
+		payload[i] = 16;
+
+	decode_nvidia(NVIDIA_VERA_SEC_TYPE_UUID, &seq, payload, sizeof(payload), 0);
+	assert_non_null(strstr(seq.buffer, "context[16]: version="));
+	trace_seq_destroy(&seq);
+
+	/* The missing last context must not hide the valid prefix. */
+	payload[1]++;
+	decode_nvidia(NVIDIA_VERA_SEC_TYPE_UUID, &seq, payload, sizeof(payload), -1);
+	assert_non_null(strstr(seq.buffer, "context[16]: version="));
+	assert_non_null(strstr(seq.buffer, "context[17]: Malformed"));
+	trace_seq_destroy(&seq);
+}
+
+static void test_nvidia_vera_mixed_contexts(void **state)
+{
+	static const struct {
+		uint8_t event[32], cpu[40], padded[32], legacy[19];
+		uint8_t pair64[32], pair32[32], value64[32], value32[32];
+	} payload = {
+		.event = { 1, 6 },
+		.cpu = { 1, 0, 40 },
+		.padded = { 32, [12] = 1, [16] = 0xaa },
+		.legacy = { 16, [12] = 3, [16] = 0xbb, 0xcc, 0xdd },
+		/* The three legacy data bytes leave the next header unaligned. */
+		.pair64 = { 32, [8] = 1, [12] = 16, [16] = 1,
+			    [23] = 0xa1, [24] = 2, [31] = 0xb2 },
+		.pair32 = { 32, [8] = 2, [12] = 8, [16] = 3, [20] = 4 },
+		.value64 = { 32, [8] = 3, [12] = 8, [16] = 5, [23] = 0xc5 },
+		.value32 = { 32, [8] = 4, [12] = 4, [16] = 6 },
+	};
+	struct trace_seq seq;
+
+	decode_nvidia(NVIDIA_VERA_SEC_TYPE_UUID, &seq, &payload, sizeof(payload), 0);
+	assert_non_null(strstr(seq.buffer, "context[0]_opaque_prefix: aa\n"));
+	assert_non_null(strstr(seq.buffer, "context[1]_opaque_prefix: bbccdd\n"));
+	assert_non_null(strstr(seq.buffer, "addr=0xa100000000000001 val=0xb200000000000002"));
+	assert_non_null(strstr(seq.buffer, "addr=0x00000003 val=0x00000004"));
+	assert_non_null(strstr(seq.buffer, "context[4].value[0]: 0xc500000000000005"));
+	assert_non_null(strstr(seq.buffer, "context[5].value[0]: 0x00000006"));
+	trace_seq_destroy(&seq);
+}
+
+static void test_nvidia_vera_bounds(void **state)
+{
+	static const struct {
+		uint32_t length;
+		size_t offset;
+		uint8_t value;
+		const char *diagnostic;
+	} cases[] = {
+		{ 31, 0, 1, "Malformed" },	/* Short event header */
+		{ 32, 0, 2, "Unsupported" },	/* Unknown event version */
+		{ 32, 2, 1, "Unsupported" },	/* Non-CPU source */
+		{ 63, 0, 1, "Malformed" },	/* Short CPU info */
+		{ 96, 33, 1, "Unsupported" },	/* CPU info major */
+		{ 96, 34, 31, "Malformed" },	/* Short CPU info size */
+		{ 96, 34, 65, "Malformed" },	/* CPU info past end */
+		{ 96, 64, 0, "context[0]: Malformed" },	/* Zero context size */
+		{ 96, 64, 20, "context[0]: Malformed" },	/* Missing alignment */
+		{ 96, 64, 16, "context[0]: Malformed" },	/* Header-only numeric size */
+		{ 96, 72, 5, "context[0]: Unsupported" },	/* Unknown format */
+		{ 96, 76, 3, "context[0]: Malformed" },	/* Partial value */
+		{ 96, 79, 0xff, "context[0]: Malformed" },	/* Oversized data */
+		{ 95, 0, 1, "context[0]: Malformed" },	/* Missing padding */
+	};
+	struct trace_seq seq;
+	size_t i;
+
+	for (i = 0; i < ARRAY_SIZE(cases); i++) {
+		/* Start each case with one 32-bit value in a padded context. */
+		uint8_t payload[96] = {
+			1, 1, [34] = 32, [64] = 32, [72] = 4, [76] = 4,
+		};
+
+		payload[cases[i].offset] = cases[i].value;
+		decode_nvidia(NVIDIA_VERA_SEC_TYPE_UUID, &seq, payload, cases[i].length, -1);
+		assert_non_null(strstr(seq.buffer, cases[i].diagnostic));
+		trace_seq_destroy(&seq);
+	}
+}
+
+static void test_nvidia_vera_pcie(void **state)
+{
+	/* Nine register pairs followed by the metadata validity mask. */
+	uint8_t payload[640] = {
+		1, 1, [16] = 'P', 'C', 'I', 'e', [34] = 32,
+		[64] = 16, [76] = 0x30, 0x02,
+		[80] = 1, [88] = 2, [208] = 3, [216] = 4, [224] = 5,
+	};
+	struct trace_seq seq;
+
+	decode_nvidia(NVIDIA_VERA_SEC_TYPE_UUID, &seq, payload, sizeof(payload), 0);
+	assert_non_null(strstr(seq.buffer, "format=0 format_version=0 context_size=16 data_size=560"));
+	assert_non_null(strstr(seq.buffer, "opaque_prefix: 01000000000000000200000000000000\n"));
+	assert_non_null(strstr(seq.buffer, "context[0]_entries: 9\n"));
+	assert_non_null(strstr(seq.buffer, "reg[8]: addr=0x0000000000000003 val=0x0000000000000004"));
+	assert_null(strstr(seq.buffer, "reg[9]"));
+	trace_seq_destroy(&seq);
+
+	decode_nvidia(NVIDIA_VERA_SEC_TYPE_UUID, &seq, payload, sizeof(payload) - 1, -1);
+	trace_seq_destroy(&seq);
+
+	/* Require the complete signature, including its padding. */
+	payload[21] = 1;
+	decode_nvidia(NVIDIA_VERA_SEC_TYPE_UUID, &seq, payload, sizeof(payload), 0);
+	assert_null(strstr(seq.buffer, "context[0].reg["));
+	trace_seq_destroy(&seq);
+
+	payload[21] = 0;
+	payload[76] = 0x2c;
+	decode_nvidia(NVIDIA_VERA_SEC_TYPE_UUID, &seq, payload, sizeof(payload), 0);
+	assert_null(strstr(seq.buffer, "context[0].reg["));
+	trace_seq_destroy(&seq);
+
+	/* A numeric context still requires complete address/value pairs. */
+	payload[72] = 1;
+	decode_nvidia(NVIDIA_VERA_SEC_TYPE_UUID, &seq, payload, sizeof(payload), -1);
+	assert_non_null(strstr(seq.buffer, "context[0]: Malformed"));
 	trace_seq_destroy(&seq);
 }
 
 static const struct CMUnitTest nvidia_ns_tests[] = {
 	cmocka_unit_test(test_nvidia_decoder),
+	cmocka_unit_test(test_nvidia_grace_bounds),
+	cmocka_unit_test(test_nvidia_vera_context_count),
+	cmocka_unit_test(test_nvidia_vera_mixed_contexts),
+	cmocka_unit_test(test_nvidia_vera_bounds),
+	cmocka_unit_test(test_nvidia_vera_pcie),
 };
 
 int test_nvidia_ns(void)
